@@ -7,7 +7,8 @@ env = AlohaEnv(task="transfer_cube")
 observation, info = env.reset()
 
 # camera_names = ["top", "angle", "front_close", "left_wrist", "right_wrist"]
-camera_names = ["teleoperator_pov", "collaborator_pov", "wrist_cam_left", "wrist_cam_right"]
+# camera_names = ["teleoperator_pov", "collaborator_pov", "wrist_cam_left", "wrist_cam_right"]
+camera_names = ["top_pov", "overhead_cam", "worms_eye_cam"]
 frame_dict = {}
 for camera_name in camera_names:
     frame_dict[camera_name] = []
