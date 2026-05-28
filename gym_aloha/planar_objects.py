@@ -217,9 +217,12 @@ def _box_part_from_segment(
         raise ValueError(f"Letter {letter} has a zero-length segment at index {index}")
     center = (p0 + p1) / 2.0
     yaw = float(math.atan2(delta[1], delta[0]))
+    # Extend each stroke by half a stroke width at both ends.  Adjacent
+    # perpendicular strokes then overlap by a full stroke-width square at their
+    # joint, eliminating concave/notched corners between letter components.
     return BoxPart(
         name=f"{letter.lower()}_part_{index}",
-        size=(length / 2.0, thickness / 2.0, half_height),
+        size=(length / 2.0 + thickness / 2.0, thickness / 2.0, half_height),
         pos=(float(center[0]), float(center[1]), 0.0),
         yaw=yaw,
     )

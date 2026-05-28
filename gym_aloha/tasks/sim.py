@@ -5,6 +5,7 @@ import transforms3d
 from dm_control.suite import base
 
 from gym_aloha.constants import (
+    PUPPET_GRIPPER_POSITION_OPEN,
     START_ARM_POSE,
     convert_puppet_from_joint_to_position,
     convert_puppet_from_position_to_joint,
@@ -269,8 +270,10 @@ class PushObjectTask(BimanualViperXTask):
     def initialize_episode(self, physics):
         """Sets the robot and pushed object state at the start of each episode."""
         with physics.reset_context():
-            physics.named.data.qpos[:16] = START_ARM_POSE
-            ctrl_data = np.concatenate([START_ARM_POSE[:7], START_ARM_POSE[8:15]])
+            start_pose = np.array(START_ARM_POSE, dtype=np.float64).copy()
+            start_pose[[6, 7, 14, 15]] = PUPPET_GRIPPER_POSITION_OPEN
+            physics.named.data.qpos[:16] = start_pose
+            ctrl_data = np.concatenate([start_pose[:7], start_pose[8:15]])
             np.copyto(physics.data.ctrl, ctrl_data)
             assert BOX_POSE[0] is not None
             physics.data.qpos[self._object_qpos_slice(physics)] = BOX_POSE[0]
