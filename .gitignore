@@ -6,6 +6,9 @@
 # Data
 *.mp4
 
+# Generated procedural planar-push MJCF files
+gym_aloha/assets/aloha/bimanual_viperx_planar_push_*.xml
+
 # Byte-compiled / optimized / DLL files
 __pycache__/
 *.py[cod]

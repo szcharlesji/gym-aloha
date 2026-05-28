@@ -1,15 +1,16 @@
 import collections
 
 import numpy as np
-from dm_control.suite import base
 import transforms3d
+from dm_control.suite import base
 
 from gym_aloha.constants import (
     START_ARM_POSE,
-    normalize_puppet_gripper_velocity,
     convert_puppet_from_joint_to_position,
     convert_puppet_from_position_to_joint,
+    normalize_puppet_gripper_velocity,
 )
+from gym_aloha.planar_objects import PlanarObjectSpec
 
 BOX_POSE = [None]  # to be changed from outside
 
@@ -50,7 +51,12 @@ class BimanualViperXTask(base.Task):
         # full_right_gripper_action = [right_gripper_action, -right_gripper_action]
 
         env_action = np.concatenate(
-            [left_arm_action, np.array([left_gripper_action]), right_arm_action, np.array([right_gripper_action])]
+            [
+                left_arm_action,
+                np.array([left_gripper_action]),
+                right_arm_action,
+                np.array([right_gripper_action]),
+            ]
         )
         super().before_step(env_action, physics)
         return
@@ -75,7 +81,9 @@ class BimanualViperXTask(base.Task):
         right_arm = qpos[7:13]
         left_gripper_qpos = convert_puppet_from_joint_to_position(qpos[6])
         right_gripper_qpos = convert_puppet_from_joint_to_position(qpos[13])
-        robot_qpos = np.concatenate([left_arm, np.ones(2) * left_gripper_qpos, right_arm, np.ones(2) * right_gripper_qpos])
+        robot_qpos = np.concatenate(
+            [left_arm, np.ones(2) * left_gripper_qpos, right_arm, np.ones(2) * right_gripper_qpos]
+        )
         new_qpos = np.concatenate([robot_qpos, qpos[14:]])
         physics.data.qpos[:] = new_qpos
 
@@ -107,8 +115,12 @@ class BimanualViperXTask(base.Task):
         right_name = "right/base_link"
         camera_names = ["top_pov"]
         # camera_names = ["teleoperator_pov", "collaborator_pov", "wrist_cam_left", "wrist_cam_right", "top_pov", "closer_pov"]
-        obs["left_base"] = np.concatenate([physics.data.body(left_name).xpos, physics.data.body(left_name).xquat])
-        obs["right_base"] = np.concatenate([physics.data.body(right_name).xpos, physics.data.body(right_name).xquat])
+        obs["left_base"] = np.concatenate(
+            [physics.data.body(left_name).xpos, physics.data.body(left_name).xquat]
+        )
+        obs["right_base"] = np.concatenate(
+            [physics.data.body(right_name).xpos, physics.data.body(right_name).xquat]
+        )
         for camera_name in camera_names:
             obs["images"][camera_name] = physics.render(height=480, width=640, camera_id=camera_name)
 
@@ -239,6 +251,38 @@ class InsertionTask(BimanualViperXTask):
             reward = 4
         return reward
 
+
+class PushObjectTask(BimanualViperXTask):
+    """Generic free-body planar pushing task for procedurally generated objects."""
+
+    def __init__(self, object_spec: PlanarObjectSpec, random=None):
+        super().__init__(random=random)
+        self.object_spec = object_spec
+        self.object_joint_name = "push_object_joint"
+        self.max_reward = 4
+
+    def _object_qpos_slice(self, physics) -> slice:
+        joint_id = physics.model.name2id(self.object_joint_name, "joint")
+        qpos_start = physics.model.jnt_qposadr[joint_id]
+        return slice(qpos_start, qpos_start + 7)
+
+    def initialize_episode(self, physics):
+        """Sets the robot and pushed object state at the start of each episode."""
+        with physics.reset_context():
+            physics.named.data.qpos[:16] = START_ARM_POSE
+            ctrl_data = np.concatenate([START_ARM_POSE[:7], START_ARM_POSE[8:15]])
+            np.copyto(physics.data.ctrl, ctrl_data)
+            assert BOX_POSE[0] is not None
+            physics.data.qpos[self._object_qpos_slice(physics)] = BOX_POSE[0]
+        super().initialize_episode(physics)
+
+    def get_env_state(self, physics):
+        return physics.data.qpos.copy()[self._object_qpos_slice(physics)]
+
+    def get_reward(self, physics):
+        return 1
+
+
 class PushTTask(BimanualViperXTask):
     def __init__(self, random=None):
         super().__init__(random=random)
@@ -255,13 +299,13 @@ class PushTTask(BimanualViperXTask):
         cube_position = rng.uniform(ranges[:, 0], ranges[:, 1])
 
         theta = rng.uniform(0, 2 * np.pi)
-        cube_mat = np.array([[np.cos(theta), -np.sin(theta), 0],
-                             [np.sin(theta), np.cos(theta), 0],
-                             [0, 0, 1]])
+        cube_mat = np.array(
+            [[np.cos(theta), -np.sin(theta), 0], [np.sin(theta), np.cos(theta), 0], [0, 0, 1]]
+        )
         cube_quat = transforms3d.quaternions.mat2quat(cube_mat)
 
         return np.concatenate([cube_position, cube_quat])
-    
+
     def initialize_episode(self, physics):
         """Sets the state of the environment at the start of each episode."""
         # TODO Notice: this function does not randomize the env configuration. Instead, set BOX_POSE from outside
@@ -281,4 +325,3 @@ class PushTTask(BimanualViperXTask):
 
     def get_reward(self, physics):
         return 1
-    

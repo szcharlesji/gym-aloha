@@ -1,6 +1,9 @@
 import numpy as np
 import transforms3d
 
+from gym_aloha.planar_objects import sample_planar_object_pose
+
+
 def sample_box_pose(seed=None):
     x_range = [0.05, 0.15]
     y_range = [0.3, 0.5]
@@ -14,6 +17,7 @@ def sample_box_pose(seed=None):
     cube_quat = np.array([1, 0, 0, 0])
     return np.concatenate([cube_position, cube_quat])
 
+
 def sample_pusht_pose(seed=None):
     x_range = [-0.1, 0.1]
     y_range = [-0.1, 0.1]
@@ -25,9 +29,7 @@ def sample_pusht_pose(seed=None):
     cube_position = rng.uniform(ranges[:, 0], ranges[:, 1])
 
     theta = rng.uniform(0, 2 * np.pi)
-    cube_mat = np.array([[np.cos(theta), -np.sin(theta), 0],
-                        [np.sin(theta), np.cos(theta), 0],
-                        [0, 0, 1]])
+    cube_mat = np.array([[np.cos(theta), -np.sin(theta), 0], [np.sin(theta), np.cos(theta), 0], [0, 0, 1]])
     cube_quat = transforms3d.quaternions.mat2quat(cube_mat)
     return np.concatenate([cube_position, cube_quat])
 

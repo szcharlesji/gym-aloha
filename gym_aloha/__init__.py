@@ -19,3 +19,11 @@ register(
     nondeterministic=True,
     kwargs={"obs_type": "pixels", "task": "transfer_cube"},
 )
+
+register(
+    id="gym_aloha/AlohaPlanarPush-v0",
+    entry_point="gym_aloha.env:AlohaEnv",
+    max_episode_steps=300,
+    nondeterministic=True,
+    kwargs={"obs_type": "pixels", "task": "planar_push", "shape": "T"},
+)

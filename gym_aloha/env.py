@@ -1,9 +1,9 @@
 import gymnasium as gym
 import numpy as np
+import transforms3d
 from dm_control import mujoco
 from dm_control.rl import control
 from gymnasium import spaces
-import transforms3d
 
 from gym_aloha.constants import (
     ACTIONS,
@@ -11,7 +11,19 @@ from gym_aloha.constants import (
     DT,
     JOINTS,
 )
-from gym_aloha.tasks.sim import BOX_POSE, InsertionTask, TransferCubeTask, PushTTask
+from gym_aloha.planar_objects import (
+    PlanarObjectSpec,
+    get_planar_object_spec,
+    planar_push_xml_path,
+    sample_planar_object_pose,
+)
+from gym_aloha.tasks.sim import (
+    BOX_POSE,
+    InsertionTask,
+    PushObjectTask,
+    PushTTask,
+    TransferCubeTask,
+)
 from gym_aloha.tasks.sim_end_effector import (
     InsertionEndEffectorTask,
     TransferCubeEndEffectorTask,
@@ -32,9 +44,15 @@ class AlohaEnv(gym.Env):
         observation_height=480,
         visualization_width=640,
         visualization_height=480,
+        shape: str = "T",
+        object_spec: PlanarObjectSpec | None = None,
     ):
         super().__init__()
         self.task = task
+        self.shape = self._shape_from_task(task, shape)
+        self.object_spec = (
+            get_planar_object_spec(object_spec or self.shape) if self._is_planar_push_task(task) else None
+        )
         self.obs_type = obs_type
         self.render_mode = render_mode
         self.observation_width = observation_width
@@ -58,7 +76,7 @@ class AlohaEnv(gym.Env):
         elif self.obs_type == "pixels":
             self.observation_space = spaces.Dict(
                 {
-                    "top": spaces.Box(
+                    "top_pov": spaces.Box(
                         low=0,
                         high=255,
                         shape=(self.observation_height, self.observation_width, 3),
@@ -71,7 +89,7 @@ class AlohaEnv(gym.Env):
                 {
                     "pixels": spaces.Dict(
                         {
-                            "top": spaces.Box(
+                            "top_pov": spaces.Box(
                                 low=0,
                                 high=255,
                                 shape=(self.observation_height, self.observation_width, 3),
@@ -90,10 +108,10 @@ class AlohaEnv(gym.Env):
 
         self.action_space = spaces.Box(low=-1, high=1, shape=(len(ACTIONS),), dtype=np.float32)
 
-    def render(self, camera_ids=["top"]):
+    def render(self, camera_ids=["top_pov"]):
         return self._render(visualize=True, camera_ids=camera_ids)
 
-    def _render(self, visualize=False, camera_ids=["top"]):
+    def _render(self, visualize=False, camera_ids=["top_pov"]):
         assert self.render_mode == "rgb_array"
         width, height = (
             (self.visualization_width, self.visualization_height)
@@ -136,9 +154,7 @@ class AlohaEnv(gym.Env):
         # principal point at image center (MuJoCo uses square pixels; centered frustum)
         cx, cy = (width - 1) * 0.5, (height - 1) * 0.5
 
-        K = np.array([[fx, 0.0, cx],
-                      [0.0, fy, cy],
-                      [0.0, 0.0, 1.0]], dtype=np.float64)
+        K = np.array([[fx, 0.0, cx], [0.0, fy, cy], [0.0, 0.0, 1.0]], dtype=np.float64)
         return K
 
     # === New: camera extrinsics in OpenCV convention ===
@@ -155,8 +171,8 @@ class AlohaEnv(gym.Env):
         body_id = int(m.cam_bodyid[cam_id])
 
         # camera pose relative to its body (model coordinates)
-        t_b_c = np.array(m.cam_pos[cam_id], dtype=np.float64)     # (3,)
-        q_b_c = np.array(m.cam_quat[cam_id], dtype=np.float64)    # (w,x,y,z)
+        t_b_c = np.array(m.cam_pos[cam_id], dtype=np.float64)  # (3,)
+        q_b_c = np.array(m.cam_quat[cam_id], dtype=np.float64)  # (w,x,y,z)
         R_b_c = transforms3d.quaternions.quat2mat(q_b_c)
 
         # body world pose at the current step (data "x*" = global/world frame)
@@ -165,14 +181,14 @@ class AlohaEnv(gym.Env):
 
         # compose: camera pose in world (MuJoCo camera axes)
         R_w_c_mj = R_w_b @ R_b_c
-        t_w_c    = t_w_b + R_w_b @ t_b_c
+        t_w_c = t_w_b + R_w_b @ t_b_c
 
         # world->camera extrinsics in MuJoCo camera axes
         R_c_w_mj = R_w_c_mj.T
         t_c_w_mj = -R_c_w_mj @ t_w_c
 
         # Convert to OpenCV axes: (x,y,z)_cv = ( +x, -y, -z )_mj
-        A = np.diag([1.0, -1.0, -1.0])             # axis flip matrix
+        A = np.diag([1.0, -1.0, -1.0])  # axis flip matrix
         R_c_w_cv = A @ R_c_w_mj
         t_c_w_cv = A @ t_c_w_mj
 
@@ -181,6 +197,16 @@ class AlohaEnv(gym.Env):
         pose[:3, 3] = t_c_w_cv
 
         return pose
+
+    @staticmethod
+    def _is_planar_push_task(task_name: str) -> bool:
+        return task_name == "planar_push" or task_name.startswith("push_")
+
+    @staticmethod
+    def _shape_from_task(task_name: str, shape: str) -> str:
+        if task_name.startswith("push_"):
+            return task_name.removeprefix("push_").upper()
+        return shape.upper()
 
     def _make_env_task(self, task_name):
         # time limit is controlled by StepCounter in env factory
@@ -195,9 +221,14 @@ class AlohaEnv(gym.Env):
             physics = mujoco.Physics.from_xml_path(str(xml_path))
             task = InsertionTask()
         elif task_name == "pusht":
+            # Backwards-compatible original T mesh task.
             xml_path = ASSETS_DIR / "aloha" / "bimanual_viperx_pusht.xml"
             physics = mujoco.Physics.from_xml_path(str(xml_path))
             task = PushTTask(0)
+        elif self._is_planar_push_task(task_name):
+            xml_path = planar_push_xml_path(self.object_spec)
+            physics = mujoco.Physics.from_xml_path(str(xml_path))
+            task = PushObjectTask(self.object_spec)
         elif task_name == "end_effector_transfer_cube":
             raise NotImplementedError()
             xml_path = ASSETS_DIR / "bimanual_viperx_end_effector_transfer_cube.xml"
@@ -225,7 +256,7 @@ class AlohaEnv(gym.Env):
                 obs[k] = raw_obs["images"][k].copy()
         elif self.obs_type == "pixels_agent_pos":
             obs = {
-                "pixels": {"top": raw_obs["images"]["top"].copy()},
+                "pixels": {"top_pov": raw_obs["images"]["top_pov"].copy()},
                 "agent_pos": raw_obs["qpos"],
             }
         return obs
@@ -245,6 +276,8 @@ class AlohaEnv(gym.Env):
             BOX_POSE[0] = np.concatenate(sample_insertion_pose(seed))  # used in sim reset
         elif self.task == "pusht":
             BOX_POSE[0] = sample_pusht_pose(seed)  # used in sim reset
+        elif self._is_planar_push_task(self.task):
+            BOX_POSE[0] = sample_planar_object_pose(self.object_spec, seed)
         else:
             raise ValueError(self.task)
 
@@ -258,12 +291,12 @@ class AlohaEnv(gym.Env):
     def step(self, action):
         assert action.ndim == 1
         # TODO(rcadene): add info["is_success"] and info["success"] ?
-        
+
         # DEBUG ONLY: add noise to the action
         # if hasattr(self, "plotter"):
         #     if self.iter // 10 == 0 or self.iter % 10 == 1:
         #         action[8] += 0.5
-        
+
         # obs = self._env.task.get_observation(self._env.physics)  # noqa
         # self.curr_pos = obs["qpos"].copy()
         # acceleration = self.k_p * (action - self.curr_pos) + self.k_v * (
@@ -272,7 +305,7 @@ class AlohaEnv(gym.Env):
         # acceleration = np.clip(acceleration, -self.acc_lim, self.acc_lim)
         # self.curr_vel += acceleration * self.dt
         # pid_action = self.curr_pos + self.curr_vel * self.dt
-        
+
         # ### DEBUG ONLY
         # if not hasattr(self, "plotter"):
         #     self.plotter = RealTimePlotter(
@@ -290,7 +323,7 @@ class AlohaEnv(gym.Env):
         # )
         # self.iter += 1
         # ### END OF DEBUG ONLY
-                
+
         _, reward, _, raw_obs = self._env.step(action)
 
         # TODO(rcadene): add an enum
